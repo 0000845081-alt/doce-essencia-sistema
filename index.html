@@ -42,7 +42,6 @@
                     <div class="animate-spin inline-block w-8 h-8 border-4 border-indigo-500 border-t-transparent rounded-full"></div>
                     <p class="text-gray-500 mt-2">Autenticando usuário...</p>
                 </div>
-                <p id="auth-message" class="text-sm text-red-500 mt-4 hidden">Falha na autenticação.</p>
             </div>
         </div>
 
@@ -72,6 +71,11 @@
 
             <!-- Conteúdo Principal -->
             <main class="flex-grow p-8 bg-gray-50 overflow-y-auto">
+                
+                <!-- Alerta de Status do Database (Novo Local) -->
+                <div id="auth-message-global" class="hidden p-3 mb-6 rounded-lg bg-red-100 border border-red-400">
+                    <p class="font-semibold text-red-700" id="auth-message-text"></p>
+                </div>
                 
                 <!-- Alerta Global de Estoque Baixo -->
                 <div id="global-low-stock-alert" class="hidden p-4 mb-6 rounded-lg bg-alert border border-red-300 transition-all duration-300">
@@ -354,9 +358,11 @@
         const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
         const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
 
-        // Paths e Variáveis de Estado
+        // Flags e Variáveis de Estado
         let app, db, auth;
         let userId = null;
+        let isFirebaseInitialized = false; // NOVA FLAG
+        
         const INVENTORY_PATH = `/artifacts/${appId}/public/data/products`;
         const TRANSACTIONS_PATH = `/artifacts/${appId}/public/data/transactions`;
         
@@ -410,7 +416,6 @@
          */
         function switchView(targetView) {
             document.querySelectorAll('.view-content').forEach(view => {
-                // CORREÇÃO: Adiciona verificação de nulidade para evitar erro
                 if (view) { 
                     view.classList.add('hidden');
                 }
@@ -419,7 +424,6 @@
                 btn.classList.remove('nav-active');
             });
 
-            // CORREÇÃO: Adiciona verificação de nulidade para evitar erro
             const targetEl = document.getElementById(`${targetView}-view`);
             if (targetEl) {
                 targetEl.classList.remove('hidden');
@@ -491,21 +495,39 @@
          * Inicializa o Firebase e a Autenticação.
          */
         async function initializeFirebase() {
-            try {
-                if (Object.keys(firebaseConfig).length === 0) {
-                    throw new Error("Configuração do Firebase não encontrada.");
-                }
+            const loginSpinner = document.getElementById('login-spinner');
+            const authMessageGlobal = document.getElementById('auth-message-global');
+            const authMessageText = document.getElementById('auth-message-text');
 
+            if (loginSpinner) {
+                loginSpinner.classList.remove('hidden');
+            }
+
+            try {
+                // VERIFICAÇÃO CRÍTICA PARA AMBIENTES EXTERNOS (GitHub Pages)
+                if (Object.keys(firebaseConfig).length === 0) {
+                    console.warn("AVISO: Configuração do Firebase não encontrada. O sistema rodará em modo de demonstração (UI-apenas).");
+                    
+                    // Altera para a view principal
+                    document.getElementById('user-id-display').textContent = 'DEMO-MODE';
+                    document.getElementById('login-view').classList.add('hidden');
+                    document.getElementById('main-view').classList.remove('hidden');
+                    switchView('dashboard');
+                    
+                    // Exibe o alerta global de DB Offline
+                    if (authMessageText) authMessageText.textContent = '⚠️ MODO DEMO: Database Offline. Funções de salvar, carregar e persistir dados não funcionarão neste ambiente.';
+                    if (authMessageGlobal) authMessageGlobal.classList.remove('hidden');
+                    
+                    if (loginSpinner) loginSpinner.classList.add('hidden');
+                    return; // Interrompe a inicialização do Firebase
+                }
+                
+                // --- INICIALIZAÇÃO DO FIREBASE (SE CONFIGURAÇÃO ENCONTRADA) ---
                 app = initializeApp(firebaseConfig);
                 db = getFirestore(app);
                 auth = getAuth(app);
+                isFirebaseInitialized = true; // Seta a flag de inicializado
                 
-                // CORREÇÃO: Adiciona verificação de nulidade antes de usar classList
-                const loginSpinner = document.getElementById('login-spinner');
-                if (loginSpinner) {
-                    loginSpinner.classList.remove('hidden');
-                }
-
                 onAuthStateChanged(auth, async (user) => {
                     if (user) {
                         userId = user.uid;
@@ -527,10 +549,9 @@
                         } catch (e) {
                             console.error("Erro ao tentar login:", e);
                             if (loginSpinner) loginSpinner.classList.add('hidden');
-                            const authMessage = document.getElementById('auth-message');
-                            if (authMessage) {
-                                authMessage.textContent = 'Falha de autenticação. Tente novamente.';
-                                authMessage.classList.remove('hidden');
+                            if (authMessageText) {
+                                authMessageText.textContent = 'Falha de autenticação. Tente novamente.';
+                                if (authMessageGlobal) authMessageGlobal.classList.remove('hidden');
                             }
                         }
                     }
@@ -538,12 +559,10 @@
 
             } catch (error) {
                 console.error("Erro na inicialização do Firebase ou Autenticação:", error);
-                const loginSpinner = document.getElementById('login-spinner');
                 if (loginSpinner) loginSpinner.classList.add('hidden');
-                const authMessage = document.getElementById('auth-message');
-                if (authMessage) {
-                    authMessage.textContent = 'Erro Crítico: ' + error.message;
-                    authMessage.classList.remove('hidden');
+                if (authMessageText) {
+                    authMessageText.textContent = 'Erro Crítico: ' + error.message;
+                    if (authMessageGlobal) authMessageGlobal.classList.remove('hidden');
                 }
             }
         }
@@ -559,6 +578,7 @@
          * Verifica e adiciona produtos iniciais se a coleção de estoque estiver vazia.
          */
         async function setupInitialData() {
+            if (!isFirebaseInitialized) return; // Proteção para modo DEMO
             if (!db) return;
             const q = query(collection(db, INVENTORY_PATH));
             try {
@@ -583,7 +603,13 @@
 
         document.getElementById('add-product-form').addEventListener('submit', async (e) => {
             e.preventDefault();
-            if (!db) return;
+            const messageEl = document.getElementById('product-message');
+            
+            if (!isFirebaseInitialized || !db) {
+                messageEl.textContent = 'ERRO: Database Offline. Não é possível adicionar produtos no Modo Demo.';
+                messageEl.className = 'text-xs text-center pt-1 text-red-500';
+                return;
+            }
 
             const name = document.getElementById('product-name').value;
             const stock = parseInt(document.getElementById('product-stock').value);
@@ -591,7 +617,6 @@
             const price = parseFloat(document.getElementById('product-price').value);
             const lastCost = parseFloat(document.getElementById('product-last-cost').value);
 
-            const messageEl = document.getElementById('product-message');
             messageEl.textContent = 'Salvando...';
 
             try {
@@ -613,14 +638,19 @@
 
         document.getElementById('stock-action-form').addEventListener('submit', async (e) => {
             e.preventDefault();
-            if (!db) return;
+            const messageEl = document.getElementById('modal-message');
+
+            if (!isFirebaseInitialized || !db) {
+                messageEl.textContent = 'ERRO: Database Offline. Não é possível registrar ações no Modo Demo.';
+                messageEl.className = 'text-sm text-center pt-2 text-red-500';
+                return;
+            }
 
             const productId = document.getElementById('modal-product-id').value;
             const actionType = document.getElementById('action-type').value;
             const quantity = parseInt(document.getElementById('action-quantity').value);
             const productName = document.getElementById('modal-product-name').textContent;
             
-            const messageEl = document.getElementById('modal-message');
             messageEl.textContent = 'Processando...';
             messageEl.className = 'text-sm text-center pt-2 text-indigo-500';
             
@@ -699,13 +729,18 @@
 
         document.getElementById('add-expense-form').addEventListener('submit', async (e) => {
             e.preventDefault();
-            if (!db) return;
+            const messageEl = document.getElementById('expense-message');
+
+            if (!isFirebaseInitialized || !db) {
+                messageEl.textContent = 'ERRO: Database Offline. Não é possível lançar despesas no Modo Demo.';
+                messageEl.className = 'text-xs text-center pt-1 text-red-500';
+                return;
+            }
 
             const description = document.getElementById('expense-description').value;
             const amount = parseFloat(document.getElementById('expense-amount').value);
             const category = document.getElementById('expense-category').value;
 
-            const messageEl = document.getElementById('expense-message');
             messageEl.textContent = 'Lançando despesa...';
 
             try {
@@ -731,7 +766,7 @@
         // --- Listeners e Renderização em Tempo Real ---
 
         function setupRealtimeListeners() {
-            if (!db) return;
+            if (!isFirebaseInitialized || !db) return; // Proteção para modo DEMO
             
             // Listener 1: Estoque
             onSnapshot(collection(db, INVENTORY_PATH), renderInventory, (error) => {
@@ -843,13 +878,17 @@
         // Passamos o totalPurchaseCost para a função para fins de contexto, mas o foco é a renderização
         function renderTransactionHistory(totalPurchaseCost) {
             // Ordena as transações pela data mais recente
-            const sortedTransactions = allTransactions.sort((a, b) => b.timestamp.toMillis() - a.timestamp.toMillis());
+            const sortedTransactions = allTransactions.sort((a, b) => {
+                // CORREÇÃO: Trata caso de timestamp ausente ou não convertido (ocorre no modo demo)
+                const aTime = a.timestamp && a.timestamp.toMillis ? a.timestamp.toMillis() : 0;
+                const bTime = b.timestamp && b.timestamp.toMillis ? b.timestamp.toMillis() : 0;
+                return bTime - aTime;
+            });
 
             // 1. Histórico Recente (Dashboard)
             const recentBody = document.getElementById('recent-transactions-body');
             const noRecentEl = document.getElementById('no-recent-transactions');
 
-            // CORREÇÃO: Verificação de nulidade para evitar erro de classe
             if (recentBody) {
                 recentBody.innerHTML = '';
             }
@@ -897,7 +936,6 @@
             const financeBody = document.getElementById('finance-history-body');
             const noFinanceEl = document.getElementById('no-finance-history');
 
-            // CORREÇÃO: Verificação de nulidade para evitar erro de classe
             if (financeBody) {
                 financeBody.innerHTML = '';
             }
@@ -1005,7 +1043,7 @@
                 });
             }
             
-            // 3. Margem Bruta Geral
+            // 3. Margem Bruta General
             const totalRevenue = salesTransactions.reduce((sum, t) => sum + t.totalRevenue, 0);
             const totalCogs = salesTransactions.reduce((sum, t) => sum + t.totalCostOfSale, 0);
             const totalGrossProfit = totalRevenue - totalCogs;
@@ -1024,6 +1062,17 @@
         // --- Admin/Debug Functions ---
         
         async function clearAllDataAndReload() {
+            if (!isFirebaseInitialized || !db) {
+                 // Substitui alert() por modal/mensagem customizada (conforme regra)
+                const adminMessage = document.getElementById('admin-view').querySelector('.bg-white.p-6');
+                const tempMessage = document.createElement('p');
+                tempMessage.className = 'text-sm text-red-500 mt-4';
+                tempMessage.textContent = 'Aviso: Limpeza de dados desativada no Modo Demo.';
+                adminMessage.appendChild(tempMessage);
+                setTimeout(() => adminMessage.removeChild(tempMessage), 3000);
+                return;
+            }
+
             if (!confirm("Tem certeza que deseja limpar TODOS os dados do Firestore para este APP? Isso é irreversível!")) return;
             
             try {
@@ -1037,11 +1086,23 @@
                 
                 await Promise.all([...deleteProducts, ...deleteTransactions]);
                 
-                alert("Todos os dados foram apagados! Recarregando a página.");
-                window.location.reload();
+                // Substitui alert()
+                const adminMessage = document.getElementById('admin-view').querySelector('.bg-white.p-6');
+                const tempMessage = document.createElement('p');
+                tempMessage.className = 'text-sm text-emerald-600 mt-4';
+                tempMessage.textContent = 'Todos os dados foram apagados! Recarregando a página.';
+                adminMessage.appendChild(tempMessage);
+                
+                setTimeout(() => window.location.reload(), 1000);
             } catch (error) {
                 console.error("Erro ao limpar dados:", error);
-                alert("Erro ao limpar dados. Verifique o console.");
+                
+                const adminMessage = document.getElementById('admin-view').querySelector('.bg-white.p-6');
+                const tempMessage = document.createElement('p');
+                tempMessage.className = 'text-sm text-red-500 mt-4';
+                tempMessage.textContent = 'Erro ao limpar dados. Verifique o console.';
+                adminMessage.appendChild(tempMessage);
+                setTimeout(() => adminMessage.removeChild(tempMessage), 3000);
             }
         }
         window.clearAllDataAndReload = clearAllDataAndReload; // Torna acessível no escopo global
